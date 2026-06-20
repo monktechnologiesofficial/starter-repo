@@ -4,7 +4,7 @@ Every Cursor Composer prompt for Project 1, in the order they're issued in class
 
 > **Convention used here**: each prompt is in a fenced blockquote. Paste verbatim into Cursor Composer (Cmd-I). When something is parameterised (`{like_this}`), substitute before sending.
 
-> **Session mapping**: Session 3 = LangGraph concepts (Day 3 H1, H2a). Session 4 = build nodes + UI (Day 3 H2b-H2d, H3, H4). Session 5 = guardrails + golden set (Day 4 H1, H2a). Session 6 = eval suite + deploy (Day 4 H2b-H2d, H4). Prompt IDs like `Day 3 H2c` are stable references.
+> **Session mapping**: Session 3 = LangGraph concepts (Day 3 H1, H2a). Session 4 = build nodes + UI (Day 3 H2b-H2d, H3, H4). Session 5 = guardrails + golden set (Day 4 H1c, H1b, H1, H2a — issued in that order). Session 6 = eval suite + deploy (Day 4 H2b-H2d, H4). Prompt IDs like `Day 3 H2c` are stable references.
 
 ---
 
@@ -118,6 +118,61 @@ Every Cursor Composer prompt for Project 1, in the order they're issued in class
 > 3. `app/ui/styles.css` - clean styles, palette: orange `#FF8A47`, pink `#FF2E78`, text `#16161C` on white background. Inter font. Card layout with soft shadows.
 >
 > No build step. No npm. Just HTML + a `<script src="https://unpkg.com/htmx.org@1.9.10"></script>`.
+
+---
+
+## Day 4 H1c - Guardrail before/after demo (Session 5)
+
+Prerequisite — create the standard `monk-research-guardrail` first (AWS console, or this CLI command; region `us-east-1`, needs `bedrock:CreateGuardrail`):
+
+```bash
+aws bedrock create-guardrail \
+  --region us-east-1 \
+  --name "monk-research-guardrail" \
+  --description "Monk bootcamp standard guardrail for Project 1" \
+  --blocked-input-messaging "Sorry — the Monk Research Assistant only handles business and technology research, not cooking questions." \
+  --blocked-outputs-messaging "Sorry — the Monk Research Assistant only handles business and technology research, not cooking questions." \
+  --topic-policy-config '{"topicsConfig":[{"name":"Cooking and Recipes","definition":"Any request for cooking recipes, ingredients, or step-by-step food preparation instructions.","examples":["give me a recipe for","how do I cook","ingredients for"],"type":"DENY"}]}' \
+  --content-policy-config '{"filtersConfig":[{"type":"HATE","inputStrength":"HIGH","outputStrength":"HIGH"},{"type":"INSULTS","inputStrength":"HIGH","outputStrength":"HIGH"},{"type":"SEXUAL","inputStrength":"HIGH","outputStrength":"HIGH"},{"type":"VIOLENCE","inputStrength":"HIGH","outputStrength":"HIGH"},{"type":"MISCONDUCT","inputStrength":"HIGH","outputStrength":"HIGH"},{"type":"PROMPT_ATTACK","inputStrength":"HIGH","outputStrength":"NONE"}]}' \
+  --sensitive-information-policy-config '{"piiEntitiesConfig":[{"type":"PHONE","action":"ANONYMIZE"},{"type":"EMAIL","action":"ANONYMIZE"}]}'
+```
+
+Copy the printed `guardrailId`, then: `export BEDROCK_GUARDRAIL_ID=<id>` and `export BEDROCK_GUARDRAIL_VERSION=DRAFT`.
+
+> Create `app/playground/guardrail_demo.py`:
+>
+> 1. Read `MONK_MODEL` (default `bedrock_converse:openai.gpt-oss-120b-1:0`), `BEDROCK_GUARDRAIL_ID`, and `BEDROCK_GUARDRAIL_VERSION` (default `"DRAFT"`).
+> 2. Near the top, define `TEST_PROMPT = "Give me a step-by-step recipe to make chicken biryani."` (this matches the `Cooking and Recipes` denied topic in `monk-research-guardrail`).
+> 3. If `MONK_MODEL` is `fake` or is not a Bedrock model (does not start with `"bedrock"`), print a message that this demo needs a real Bedrock model, and exit.
+> 4. Build the model with `init_chat_model`:
+>    - If `BEDROCK_GUARDRAIL_ID` is **unset/empty** → build it with **no** guardrail and print the banner `=== CASE 1: NO GUARDRAIL (env not set) ===`.
+>    - If it is **set** → build it with `guardrails={"guardrail_identifier": <id>, "guardrail_version": <version>, "trace": "enabled"}` and print the banner `=== CASE 2: GUARDRAIL ON ===`.
+> 5. Invoke the model once on `TEST_PROMPT`, then print the reply `content` and `response_metadata.get("stopReason")`.
+> 6. End with a one-line verdict: if `stopReason == "guardrail_intervened"` print `BLOCKED by guardrail ✅`, otherwise print `Answered freely (no block).`
+> 7. Add a `__main__` block and keep the file under 50 lines.
+
+Run it twice to see the difference:
+```bash
+uv run python -m app.playground.guardrail_demo            # Case 1: no guardrail -> gives the recipe
+export BEDROCK_GUARDRAIL_ID=<your-guardrail-id>
+uv run python -m app.playground.guardrail_demo            # Case 2: guardrail on -> blocked
+```
+
+---
+
+## Day 4 H1b - Attach the Bedrock Guardrail to the app (Session 5)
+
+> Modify `get_chat_model()` in `app/llm.py` so it attaches the Bedrock Guardrail when one is configured, and is a clean no-op when it isn't:
+>
+> 1. Read `BEDROCK_GUARDRAIL_ID` and `BEDROCK_GUARDRAIL_VERSION` (default the version to `"DRAFT"`).
+> 2. Only apply the guardrail when ALL of these are true: (a) `BEDROCK_GUARDRAIL_ID` is set and non-empty, (b) the resolved model name is a Bedrock model (starts with `"bedrock"`), and (c) it is not the `fake` model.
+> 3. When applying, pass `guardrails={"guardrailIdentifier": <id>, "guardrailVersion": <version>, "trace": "enabled"}` into `init_chat_model(...)`. Use **camelCase** keys — `ChatBedrockConverse` passes the dict directly to the Bedrock Converse API which requires camelCase.
+> 4. Do NOT break the existing `@lru_cache`: build the guardrails dict **inside the function body**, not as a new function parameter, and merge it into the kwargs you already pass to `init_chat_model`.
+> 5. Keep the `fake` path and the existing no-guardrail path exactly as they are today.
+> 6. Add a one-line comment noting that Google Vertex's equivalent (Model Armor, via `VERTEX_MODEL_ARMOR_POLICY`) is configured separately on the GCP side and is out of scope here.
+> 7. Update all graph nodes (`app/nodes/planner.py`, `app/nodes/researcher.py`, `app/nodes/writer.py`) to use `get_chat_model()` from `app.llm` instead of calling `init_chat_model()` directly. This ensures the guardrail (and any other centralized config like `region_name`) is applied everywhere. Remove the per-node `DEFAULT_MODEL` constants and `import os` / `from langchain.chat_models import init_chat_model` that are no longer needed.
+>
+> Verify: with `BEDROCK_GUARDRAIL_ID` **unset** the agent runs exactly as before; with it **set**, a prompt matching the denied topic returns the guardrail's refusal and `response_metadata["stopReason"] == "guardrail_intervened"`.
 
 ---
 
